@@ -1,0 +1,741 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "type": "ForEach",
+        "typeProperties": {
+          "isSequential": true,
+          "items": {
+            "value": "@activity('GetFileConfig').output.value",
+            "type": "Expression"
+          },
+          "activities": [
+            {
+              "type": "Script",
+              "typeProperties": {
+                "scripts": [
+                  {
+                    "text": {
+                      "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId,'-',string(item().config_id))}';\nIF NOT EXISTS\n(\n    SELECT 1\n    FROM audit_schema.file_ingestion_audit\n    WHERE audit_id = @audit_id\n)\nBEGIN\n    INSERT INTO audit_schema.file_ingestion_audit\n    (\n        audit_id,\n        batch_id,\n        pipeline_run_id,\n        pipeline_name,\n        business_date,\n        config_id,\n        source_system,\n        dataset_name,\n        file_name,\n        source_path,\n        target_path,\n        start_time,\n        status\n    )\n    VALUES\n    (\n        @audit_id,\n        '@{pipeline().parameters.p_batch_id}',\n        '@{pipeline().RunId}',\n        '@{pipeline().Pipeline}',\n        '@{pipeline().parameters.p_business_date}',\n        @{item().config_id},\n        '@{item().source_system}',\n        '@{item().dataset_name}',\n        '@{item().file_name}',\n        '@{concat(\n            item().source_container,\n            '/',\n            item().source_file_folder,\n            '/',\n            item().file_name\n        )}',\n        '@{concat(\n            'Files/',\n            item().target_folder,\n            '/business_date=',\n            pipeline().parameters.p_business_date,\n            '/batch_id=',\n            pipeline().parameters.p_batch_id,\n            '/run_id=',\n            pipeline().RunId,\n            '/',\n            item().file_name\n        )}',\n        SYSUTCDATETIME(),\n        'STARTED'\n    );\nEND;",
+                      "type": "Expression"
+                    },
+                    "type": "NonQuery"
+                  }
+                ],
+                "scriptBlockExecutionTimeout": "02:00:00"
+              },
+              "linkedService": {
+                "name": "wh_healthcare",
+                "properties": {
+                  "type": "DataWarehouse",
+                  "typeProperties": {
+                    "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                    "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                    "workspaceId": "00000000-0000-0000-0000-000000000000"
+                  },
+                  "annotations": []
+                }
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "StartFileAudit",
+              "dependsOn": []
+            },
+            {
+              "type": "GetMetadata",
+              "typeProperties": {
+                "datasetSettings": {
+                  "type": "Binary",
+                  "typeProperties": {
+                    "location": {
+                      "type": "AzureBlobFSLocation",
+                      "fileSystem": {
+                        "value": "@item().source_container",
+                        "type": "Expression"
+                      },
+                      "folderPath": {
+                        "value": "@item().source_file_folder",
+                        "type": "Expression"
+                      },
+                      "fileName": {
+                        "value": "@item().file_name",
+                        "type": "Expression"
+                      }
+                    }
+                  },
+                  "externalReferences": {
+                    "connection": "2ba732a5-da06-4f70-bc73-cfa853339c05"
+                  },
+                  "annotations": []
+                },
+                "fieldList": [
+                  "exists",
+                  "itemName",
+                  "size",
+                  "lastModified"
+                ],
+                "storeSettings": {
+                  "type": "AzureBlobFSReadSettings",
+                  "recursive": true,
+                  "enablePartitionDiscovery": false
+                },
+                "formatSettings": {
+                  "type": "BinaryReadSettings"
+                }
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "GetSourceFileDetails",
+              "dependsOn": [
+                {
+                  "activity": "StartFileAudit",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "IfCondition",
+              "typeProperties": {
+                "expression": {
+                  "value": "@equals(\n    activity('GetSourceFileDetails').output.exists,\n    true\n)\n",
+                  "type": "Expression"
+                },
+                "ifTrueActivities": [],
+                "ifFalseActivities": [
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{pipeline().RunId}-@{item().config_id}';\n\nUPDATE audit_schema.file_ingestion_audit\nSET\n    status = 'FAILED',\n    end_time = SYSUTCDATETIME(),\n    error_message = CONCAT(\n        'Source file not found: ',\n        source_path\n    )\nWHERE audit_id = @audit_id\n  AND status = 'STARTED';\n",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "MissingFileAudit",
+                    "dependsOn": []
+                  },
+                  {
+                    "type": "Fail",
+                    "typeProperties": {
+                      "message": "Source File Not Found",
+                      "errorCode": "HC_FILE_001"
+                    },
+                    "name": "FailMissingFile",
+                    "dependsOn": [
+                      {
+                        "activity": "MissingFileAudit",
+                        "dependencyConditions": [
+                          "Succeeded"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "name": "ValidateFileExists",
+              "dependsOn": [
+                {
+                  "activity": "GetSourceFileDetails",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "IfCondition",
+              "typeProperties": {
+                "expression": {
+                  "value": "@greaterOrEquals(activity('GetSourceFileDetails').output.size, item().min_file_size_bytes)",
+                  "type": "Expression"
+                },
+                "ifTrueActivities": [
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{pipeline().RunId}-@{item().config_id}';\n\nUPDATE audit_schema.file_ingestion_audit\nSET\n    source_file_size =\n        @{activity('GetSourceFileDetails').output.size},\n\n    source_last_modified =\n        '@{formatDateTime(\n            activity('GetSourceFileDetails').output.lastModified,\n            'yyyy-MM-ddTHH:mm:ss.fff'\n        )}',\n\n    status = 'VALIDATED'\n\nWHERE audit_id = @audit_id\n  AND status = 'STARTED';\n",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "UpdateSourceFileAudit",
+                    "dependsOn": []
+                  }
+                ],
+                "ifFalseActivities": [
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId,'-',string(item().config_id))}';\n\nDECLARE @file_size BIGINT =\n    @{activity('GetSourceFileDetails').output.size};\n\nDECLARE @min_size BIGINT =\n    @{item().min_file_size_bytes};\n\nUPDATE audit_schema.file_ingestion_audit\nSET\n    source_file_size = @file_size,\n\n    source_last_modified =\n        '@{formatDateTime(\n            activity('GetSourceFileDetails').output.lastModified,\n            'yyyy-MM-ddTHH:mm:ss.fff'\n        )}',\n\n    status = 'FAILED',\n    end_time = SYSUTCDATETIME(),\n    error_message = CONCAT(\n        'Invalid file size. Actual bytes: ',\n        @file_size,\n        ', Minimum required bytes: ',\n        @min_size\n    )\nWHERE audit_id = @audit_id\n  AND status = 'STARTED';\n",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "InvalidFileSizeAudit",
+                    "dependsOn": []
+                  },
+                  {
+                    "type": "Fail",
+                    "typeProperties": {
+                      "message": "Invalid file size",
+                      "errorCode": "HC_FILE_002"
+                    },
+                    "name": "FailInvalidFileSize",
+                    "dependsOn": [
+                      {
+                        "activity": "InvalidFileSizeAudit",
+                        "dependencyConditions": [
+                          "Succeeded"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "name": "ValidateFileSize",
+              "dependsOn": [
+                {
+                  "activity": "ValidateFileExists",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "Lookup",
+              "typeProperties": {
+                "source": {
+                  "type": "DataWarehouseSource",
+                  "sqlReaderQuery": {
+                    "value": "SELECT COUNT(*) AS successful_count,\n    COUNT(\n        CASE \n            WHEN batch_id = '@{pipeline().parameters.p_batch_id}'\n            AND source_path = '@{item().source_container}/@{item().source_file_folder}/@{item().file_name}'\n            AND source_file_size = \n                @{item().min_file_size_bytes}\n            AND source_last_modified = \n                '@{formatDateTime(activity('GetSourceFileDetails').output.lastModified, 'yyyy-MM-ddTHH:mm:ss.fff')}'\n            THEN 1\n            END\n    ) AS matching_count\nFROM audit_schema.file_ingestion_audit\nWHERE config_id = @{item().config_id}\nAND business_date = '@{pipeline().parameters.p_business_date}'\nAND status = 'SUCCESS';",
+                    "type": "Expression"
+                  },
+                  "partitionOption": "None",
+                  "queryTimeout": "02:00:00"
+                },
+                "datasetSettings": {
+                  "type": "DataWarehouseTable",
+                  "schema": [],
+                  "linkedService": {
+                    "name": "wh_healthcare",
+                    "properties": {
+                      "type": "DataWarehouse",
+                      "typeProperties": {
+                        "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                        "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                        "workspaceId": "00000000-0000-0000-0000-000000000000"
+                      },
+                      "annotations": []
+                    }
+                  },
+                  "annotations": []
+                },
+                "firstRowOnly": true
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "CheckAlreadyProcessed",
+              "dependsOn": [
+                {
+                  "activity": "ValidateFileSize",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "IfCondition",
+              "typeProperties": {
+                "expression": {
+                  "value": "@or(\n    equals(\n        activity('CheckAlreadyProcessed').output.firstRow.successful_count, 0\n    ),\n    and(\n        equals(\n            activity('CheckAlreadyProcessed').output.firstRow.successful_count, 1\n        ),\n        equals(\n            activity('CheckAlreadyProcessed').output.firstRow.matching_count, 1\n        )\n    )\n)",
+                  "type": "Expression"
+                },
+                "ifTrueActivities": [],
+                "ifFalseActivities": [
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId,'-',string(item().config_id))}';\n\nUPDATE audit_schema.file_ingestion_audit\nSET\n    status = 'FAILED',\n    end_time = SYSUTCDATETIME(),\n    error_message =\n        'Conflicting file delivery or duplicate successful audit records.'\nWHERE audit_id = @audit_id\n  AND status = 'VALIDATED';\n",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "FileConflictAudit",
+                    "dependsOn": []
+                  },
+                  {
+                    "type": "Fail",
+                    "typeProperties": {
+                      "message": "File Conflict",
+                      "errorCode": "HC_FILE_003"
+                    },
+                    "name": "FailFileConflict",
+                    "dependsOn": [
+                      {
+                        "activity": "FileConflictAudit",
+                        "dependencyConditions": [
+                          "Succeeded"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "name": "ValidateFileDelivery",
+              "dependsOn": [
+                {
+                  "activity": "CheckAlreadyProcessed",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "IfCondition",
+              "typeProperties": {
+                "expression": {
+                  "value": "@equals(\n    activity('CheckAlreadyProcessed').output.firstRow.successful_count,\n    0\n)",
+                  "type": "Expression"
+                },
+                "ifTrueActivities": [
+                  {
+                    "type": "Copy",
+                    "typeProperties": {
+                      "source": {
+                        "type": "BinarySource",
+                        "formatSettings": {
+                          "type": "BinaryReadSettings"
+                        },
+                        "storeSettings": {
+                          "type": "AzureBlobFSReadSettings",
+                          "recursive": true
+                        },
+                        "datasetSettings": {
+                          "type": "Binary",
+                          "typeProperties": {
+                            "location": {
+                              "type": "AzureBlobFSLocation",
+                              "fileSystem": {
+                                "value": "@item().source_container",
+                                "type": "Expression"
+                              },
+                              "folderPath": {
+                                "value": "@item().source_file_folder",
+                                "type": "Expression"
+                              },
+                              "fileName": {
+                                "value": "@item().file_name",
+                                "type": "Expression"
+                              }
+                            }
+                          },
+                          "externalReferences": {
+                            "connection": "2ba732a5-da06-4f70-bc73-cfa853339c05"
+                          },
+                          "annotations": []
+                        }
+                      },
+                      "sink": {
+                        "type": "BinarySink",
+                        "storeSettings": {
+                          "type": "AzureBlobStorageWriteSettings"
+                        },
+                        "datasetSettings": {
+                          "type": "Binary",
+                          "typeProperties": {
+                            "location": {
+                              "type": "LakehouseLocation",
+                              "folderPath": {
+                                "value": "@concat(\n    item().target_folder,\n    '/business_date=',\n    pipeline().parameters.p_business_date,\n    '/batch_id=',\n    pipeline().parameters.p_batch_id,\n    '/run_id=',\n    pipeline().RunId\n)",
+                                "type": "Expression"
+                              },
+                              "fileName": {
+                                "value": "@item().file_name",
+                                "type": "Expression"
+                              }
+                            }
+                          },
+                          "linkedService": {
+                            "name": "lh_healthcare",
+                            "properties": {
+                              "type": "Lakehouse",
+                              "typeProperties": {
+                                "artifactId": "200bc4f0-816c-8ceb-4de7-00cb8ebcc3f6",
+                                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                                "rootFolder": "Files"
+                              },
+                              "annotations": []
+                            }
+                          },
+                          "annotations": []
+                        }
+                      },
+                      "enableStaging": false
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "CopyFileToLanding",
+                    "dependsOn": []
+                  },
+                  {
+                    "type": "GetMetadata",
+                    "typeProperties": {
+                      "datasetSettings": {
+                        "type": "Binary",
+                        "typeProperties": {
+                          "location": {
+                            "type": "LakehouseLocation",
+                            "folderPath": {
+                              "value": "@concat(\n    item().target_folder,\n    '/business_date=',\n    pipeline().parameters.p_business_date,\n    '/batch_id=',\n    pipeline().parameters.p_batch_id,\n    '/run_id=',\n    pipeline().RunId\n)",
+                              "type": "Expression"
+                            },
+                            "fileName": {
+                              "value": "@item().file_name",
+                              "type": "Expression"
+                            }
+                          }
+                        },
+                        "linkedService": {
+                          "name": "lh_healthcare",
+                          "properties": {
+                            "type": "Lakehouse",
+                            "typeProperties": {
+                              "artifactId": "200bc4f0-816c-8ceb-4de7-00cb8ebcc3f6",
+                              "workspaceId": "00000000-0000-0000-0000-000000000000",
+                              "rootFolder": "Files"
+                            },
+                            "annotations": []
+                          }
+                        },
+                        "annotations": []
+                      },
+                      "fieldList": [
+                        "exists",
+                        "size",
+                        "itemName"
+                      ],
+                      "storeSettings": {
+                        "type": "LakehouseReadSettings",
+                        "recursive": true,
+                        "enablePartitionDiscovery": false
+                      },
+                      "formatSettings": {
+                        "type": "BinaryReadSettings"
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "GetLandingFileDetails",
+                    "dependsOn": [
+                      {
+                        "activity": "CopyFileToLanding",
+                        "dependencyConditions": [
+                          "Succeeded"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId, '-', string(item().config_id))}';\n\nDECLARE @file_exists BIT =\n    @{if(activity('GetLandingFileDetails').output.exists, 1, 0)};\n\nDECLARE @source_size BIGINT =\n    @{activity('GetSourceFileDetails').output.size};\n\nDECLARE @target_size BIGINT =\n    @{if(\n        activity('GetLandingFileDetails').output.exists,\n        activity('GetLandingFileDetails').output.size,\n        0\n    )};\n\nDECLARE @target_file_name VARCHAR(255) =\n    '@{if(\n        activity('GetLandingFileDetails').output.exists,\n        activity('GetLandingFileDetails').output.itemName,\n        ''\n    )}';\n\nUPDATE audit_schema.file_ingestion_audit\nSET\n    target_file_size =\n        CASE\n            WHEN @file_exists = 1 THEN @target_size\n            ELSE NULL\n        END,\n\n    status =\n        CASE\n            WHEN @file_exists = 1\n             AND @source_size = @target_size\n             AND @target_file_name = '@{item().file_name}'\n            THEN 'SUCCESS'\n            ELSE 'FAILED'\n        END,\n\n    end_time = SYSUTCDATETIME(),\n\n    error_message =\n        CASE\n            WHEN @file_exists = 0\n                THEN 'Landing file not found after copy.'\n\n            WHEN @target_file_name <> '@{item().file_name}'\n                THEN 'Landing file name mismatch.'\n\n            WHEN @source_size <> @target_size\n                THEN CONCAT(\n                    'File size mismatch. Source size: ',\n                    @source_size,\n                    ', Landing size: ',\n                    @target_size\n                )\n\n            ELSE NULL\n        END\n\nWHERE audit_id = @audit_id\n  AND status = 'VALIDATED';",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "ValidateLandingAndCompleteAudit",
+                    "dependsOn": [
+                      {
+                        "activity": "GetLandingFileDetails",
+                        "dependencyConditions": [
+                          "Succeeded"
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "ifFalseActivities": [
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId,'-',string(item().config_id))}';\n\nDECLARE @existing_target_path VARCHAR(1000);\nDECLARE @existing_target_size BIGINT;\n\nSELECT\n    @existing_target_path = target_path,\n    @existing_target_size = target_file_size\nFROM audit_schema.file_ingestion_audit\nWHERE config_id = @{item().config_id}\n  AND batch_id = '@{pipeline().parameters.p_batch_id}'\n  AND business_date =\n      '@{pipeline().parameters.p_business_date}'\n  AND status = 'SUCCESS';\n\nUPDATE audit_schema.file_ingestion_audit\nSET\n    target_path = @existing_target_path,\n    target_file_size = @existing_target_size,\n    status = 'SKIPPED',\n    end_time = SYSUTCDATETIME(),\n    error_message = NULL\nWHERE audit_id = @audit_id\n  AND status = 'VALIDATED';\n",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "MarkFileSkipped",
+                    "dependsOn": []
+                  },
+                  {
+                    "type": "Fail",
+                    "typeProperties": {
+                      "message": "skipping",
+                      "errorCode": "HC_SKIPPING"
+                    },
+                    "name": "Skipping",
+                    "dependsOn": [
+                      {
+                        "activity": "MarkFileSkipped",
+                        "dependencyConditions": [
+                          "Succeeded"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "name": "ProcessNewFile",
+              "dependsOn": [
+                {
+                  "activity": "ValidateFileDelivery",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "name": "LoadFiles",
+        "dependsOn": [
+          {
+            "activity": "GetFileConfig",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Lookup",
+        "typeProperties": {
+          "source": {
+            "type": "DataWarehouseSource",
+            "sqlReaderQuery": {
+              "value": "SELECT \n        config_id,\n        source_system,\n        dataset_name,\n        source_container,\n        source_folder,\n        file_prefix,\n        file_extension,\n        file_format,\n        min_file_size_bytes,\n        target_folder,\n        CONCAT(\n            source_folder,\n            '/',\n            '@{pipeline().parameters.p_business_date}'\n        ) AS source_file_folder,\n\n        CONCAT(\n                file_prefix,\n                '_',\n                REPLACE('@{pipeline().parameters.p_business_date}', '-', ''),\n                file_extension\n        ) AS file_name\nFROM control_schema.file_ingestion_config\nWHERE is_active = 1\nORDER BY config_id;",
+              "type": "Expression"
+            },
+            "partitionOption": "None",
+            "queryTimeout": "02:00:00"
+          },
+          "datasetSettings": {
+            "type": "DataWarehouseTable",
+            "schema": [],
+            "linkedService": {
+              "name": "wh_healthcare",
+              "properties": {
+                "type": "DataWarehouse",
+                "typeProperties": {
+                  "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                  "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                  "workspaceId": "00000000-0000-0000-0000-000000000000"
+                },
+                "annotations": []
+              }
+            },
+            "annotations": []
+          },
+          "firstRowOnly": false
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 2,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "GetFileConfig",
+        "dependsOn": []
+      }
+    ],
+    "parameters": {
+      "p_business_date": {
+        "type": "string",
+        "defaultValue": "2026-12-01"
+      },
+      "p_batch_id": {
+        "type": "string",
+        "defaultValue": "HC_20261201"
+      }
+    }
+  }
+}
