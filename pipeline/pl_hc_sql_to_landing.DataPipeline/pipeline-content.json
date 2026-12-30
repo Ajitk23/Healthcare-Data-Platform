@@ -1,0 +1,391 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "type": "Lookup",
+        "typeProperties": {
+          "source": {
+            "type": "DataWarehouseSource",
+            "sqlReaderQuery": {
+              "value": "SELECT\n    c.config_id,\n    c.source_schema,\n    c.source_table,\n    c.load_group,\n    c.load_mode,\n    c.watermark_column,\n    c.last_watermark,\n    c.target_folder\nFROM control_schema.sql_ingestion_config c\nWHERE c.is_active = 1\nAND NOT EXISTS\n(\n    SELECT 1\n    FROM audit_schema.sql_ingestion_audit a\n    WHERE a.config_id = c.config_id\n      AND a.batch_id = '@{pipeline().parameters.p_batch_id}'\n      AND a.business_date = '@{pipeline().parameters.p_business_date}'\n      AND a.high_watermark = '@{pipeline().parameters.p_high_watermark}'\n      AND a.status = 'SUCCESS'\n)\nORDER BY c.config_id;",
+              "type": "Expression"
+            },
+            "partitionOption": "None",
+            "queryTimeout": "02:00:00"
+          },
+          "datasetSettings": {
+            "type": "DataWarehouseTable",
+            "typeProperties": {
+              "schema": "control_schema",
+              "table": "sql_ingestion_config"
+            },
+            "schema": [],
+            "linkedService": {
+              "name": "wh_healthcare",
+              "properties": {
+                "type": "DataWarehouse",
+                "typeProperties": {
+                  "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                  "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                  "workspaceId": "00000000-0000-0000-0000-000000000000"
+                },
+                "annotations": []
+              }
+            },
+            "annotations": []
+          },
+          "firstRowOnly": false
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "getConfig",
+        "dependsOn": []
+      },
+      {
+        "type": "ForEach",
+        "typeProperties": {
+          "isSequential": true,
+          "items": {
+            "value": "@activity('getConfig').output.value",
+            "type": "Expression"
+          },
+          "activities": [
+            {
+              "type": "Script",
+              "typeProperties": {
+                "scripts": [
+                  {
+                    "text": {
+                      "value": "IF NOT EXISTS (\n    SELECT 1\n    FROM audit_schema.sql_ingestion_audit\n    WHERE audit_id = '@{pipeline().RunId}-@{item().config_id}'\n)\nBEGIN\n    INSERT INTO audit_schema.sql_ingestion_audit (\n        audit_id, \n        batch_id, \n        pipeline_run_id, \n        pipeline_name, \n        business_date,\n        config_id, \n        source_schema, \n        source_table, \n        load_mode,\n        low_watermark, \n        high_watermark, \n        target_path, \n        start_time, \n        status\n    )\n    VALUES (\n        '@{pipeline().RunId}-@{item().config_id}',\n        '@{pipeline().parameters.p_batch_id}',\n        '@{pipeline().RunId}',\n        '@{pipeline().PipelineName}',\n        '@{pipeline().parameters.p_business_date}',\n        @{item().config_id},\n        '@{item().source_schema}',\n        '@{item().source_table}',\n        '@{item().load_mode}',\n        CAST(NULLIF('@{item().last_watermark}', '') AS DATETIME2(3)),\n        CAST('@{pipeline().parameters.p_high_watermark}' AS DATETIME2(3)),\n        'Files/@{item().target_folder}/business_date=@{pipeline().parameters.p_business_date}/batch_id=@{pipeline().parameters.p_batch_id}/run_id=@{pipeline().RunId}',\n        SYSUTCDATETIME(),\n        'STARTED'\n    );\nEND;",
+                      "type": "Expression"
+                    },
+                    "type": "NonQuery"
+                  }
+                ],
+                "scriptBlockExecutionTimeout": "02:00:00"
+              },
+              "linkedService": {
+                "name": "wh_healthcare",
+                "properties": {
+                  "type": "DataWarehouse",
+                  "typeProperties": {
+                    "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                    "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                    "workspaceId": "00000000-0000-0000-0000-000000000000"
+                  },
+                  "annotations": []
+                }
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "startAudit",
+              "dependsOn": []
+            },
+            {
+              "type": "Copy",
+              "typeProperties": {
+                "source": {
+                  "type": "SqlServerSource",
+                  "sqlReaderQuery": {
+                    "value": "SELECT *\nFROM [@{item().source_schema}].[@{item().source_table}]\nWHERE [@{item().watermark_column}] > '@{if(equals(item().load_mode, 'FULL'), '1900-01-01', coalesce(item().last_watermark, '1900-01-01'))}'\n  AND [@{item().watermark_column}] <= '@{pipeline().parameters.p_high_watermark}'",
+                    "type": "Expression"
+                  },
+                  "partitionOption": "None",
+                  "queryTimeout": "02:00:00",
+                  "datasetSettings": {
+                    "type": "SqlServerTable",
+                    "typeProperties": {
+                      "database": "healthcaredb"
+                    },
+                    "schema": [],
+                    "externalReferences": {
+                      "connection": "b5912dfe-875c-4378-a61d-7037c7a4519a"
+                    },
+                    "annotations": []
+                  }
+                },
+                "sink": {
+                  "type": "DelimitedTextSink",
+                  "formatSettings": {
+                    "type": "DelimitedTextWriteSettings",
+                    "fileExtension": ".txt"
+                  },
+                  "storeSettings": {
+                    "type": "AzureBlobStorageWriteSettings"
+                  },
+                  "datasetSettings": {
+                    "type": "DelimitedText",
+                    "typeProperties": {
+                      "location": {
+                        "type": "LakehouseLocation",
+                        "folderPath": {
+                          "value": "@concat(\n    item().target_folder,\n    '/business_date=',\n    pipeline().parameters.p_business_date,\n    '/batch_id=',\n    pipeline().parameters.p_batch_id,\n    '/run_id=',\n    pipeline().RunId\n)",
+                          "type": "Expression"
+                        },
+                        "fileName": {
+                          "value": "@concat(\n    item().source_table,\n    '.parquet'\n)",
+                          "type": "Expression"
+                        }
+                      },
+                      "columnDelimiter": ",",
+                      "quoteChar": "\"",
+                      "escapeChar": "\\",
+                      "firstRowAsHeader": true
+                    },
+                    "schema": [],
+                    "linkedService": {
+                      "name": "lh_healthcare",
+                      "properties": {
+                        "type": "Lakehouse",
+                        "typeProperties": {
+                          "artifactId": "200bc4f0-816c-8ceb-4de7-00cb8ebcc3f6",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000",
+                          "rootFolder": "Files"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "annotations": []
+                  }
+                },
+                "translator": {
+                  "type": "TabularTranslator",
+                  "typeConversion": true,
+                  "typeConversionSettings": {
+                    "allowDataTruncation": true,
+                    "treatBooleanAsNumber": false
+                  }
+                },
+                "enableStaging": false
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "CopySQLToLanding",
+              "dependsOn": [
+                {
+                  "activity": "startAudit",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "IfCondition",
+              "typeProperties": {
+                "expression": {
+                  "value": "@equals(\n    activity('CopySQLToLanding').output.rowsRead,\n    activity('CopySQLToLanding').output.rowsCopied\n)",
+                  "type": "Expression"
+                },
+                "ifTrueActivities": [
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId,'-',string(item().config_id))}';\n\nDECLARE @config_id INT = @{item().config_id};\n\nDECLARE @rows_read BIGINT =\n    @{activity('CopySQLToLanding').output.rowsRead};\n\nDECLARE @rows_copied BIGINT =\n    @{activity('CopySQLToLanding').output.rowsCopied};\n\nDECLARE @low_watermark DATETIME2(3);\nDECLARE @high_watermark DATETIME2(3);\n\nBEGIN TRANSACTION;\n\n-- Step 1: Validate audit record\nIF (\n    SELECT COUNT(*)\n    FROM audit_schema.sql_ingestion_audit\n    WHERE audit_id = @audit_id\n) <> 1\nBEGIN\n    ROLLBACK TRANSACTION;\n    THROW 51001, 'Missing or duplicate audit record.', 1;\nEND;\n\n-- Step 2: Process only STARTED audit records\nIF EXISTS (\n    SELECT 1\n    FROM audit_schema.sql_ingestion_audit\n    WHERE audit_id = @audit_id\n      AND status = 'STARTED'\n)\nBEGIN\n\n    -- Step 3: Validate row counts\n    IF @rows_read <> @rows_copied\n    BEGIN\n        ROLLBACK TRANSACTION;\n        THROW 51002, 'Source and destination count mismatch.', 1;\n    END;\n\n    -- Step 4: Read extraction watermarks\n    SELECT\n        @low_watermark = low_watermark,\n        @high_watermark = high_watermark\n    FROM audit_schema.sql_ingestion_audit\n    WHERE audit_id = @audit_id;\n\n    -- Step 5: Validate watermark\n    IF @high_watermark IS NULL\n       OR (\n           @low_watermark IS NOT NULL\n           AND @high_watermark <= @low_watermark\n       )\n    BEGIN\n        ROLLBACK TRANSACTION;\n        THROW 51003, 'Invalid watermark range.', 1;\n    END;\n\n    -- Step 6: Validate configuration\n    IF (\n        SELECT COUNT(*)\n        FROM control_schema.sql_ingestion_config\n        WHERE config_id = @config_id\n    ) <> 1\n    BEGIN\n        ROLLBACK TRANSACTION;\n        THROW 51004, 'Missing or duplicate configuration.', 1;\n    END;\n\n    -- Prevent overwriting a changed watermark\n    IF NOT EXISTS (\n        SELECT 1\n        FROM control_schema.sql_ingestion_config\n        WHERE config_id = @config_id\n          AND (\n              last_watermark = @low_watermark\n              OR (\n                  last_watermark IS NULL\n                  AND @low_watermark IS NULL\n              )\n          )\n    )\n    BEGIN\n        ROLLBACK TRANSACTION;\n        THROW 51005, 'Configuration watermark has changed.', 1;\n    END;\n\n    -- Step 7: Update audit table\n    UPDATE audit_schema.sql_ingestion_audit\n    SET\n        rows_read = @rows_read,\n        rows_copied = @rows_copied,\n        end_time = SYSUTCDATETIME(),\n        status = 'SUCCESS',\n        error_message = NULL\n    WHERE audit_id = @audit_id;\n\n    -- Step 8: Update configuration table\n    UPDATE control_schema.sql_ingestion_config\n    SET\n        last_watermark = @high_watermark,\n        load_mode = 'INCREMENTAL'\n    WHERE config_id = @config_id;\n\nEND\nELSE IF NOT EXISTS (\n    SELECT 1\n    FROM audit_schema.sql_ingestion_audit\n    WHERE audit_id = @audit_id\n      AND status = 'SUCCESS'\n)\nBEGIN\n    ROLLBACK TRANSACTION;\n    THROW 51006, 'Invalid audit status.', 1;\nEND;\n\n-- Step 9: Commit both updates\nCOMMIT TRANSACTION;\n",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "CompleteAuditAndWatermark",
+                    "dependsOn": []
+                  }
+                ],
+                "ifFalseActivities": [
+                  {
+                    "type": "Script",
+                    "typeProperties": {
+                      "scripts": [
+                        {
+                          "text": {
+                            "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId,'-',string(item().config_id))}';\n\nDECLARE @rows_read BIGINT =\n    @{activity('CopySQLToLanding').output.rowsRead};\n\nDECLARE @rows_copied BIGINT =\n    @{activity('CopySQLToLanding').output.rowsCopied};\n\nUPDATE audit_schema.sql_ingestion_audit\nSET\n    rows_read = @rows_read,\n    rows_copied = @rows_copied,\n    end_time = SYSUTCDATETIME(),\n    status = 'FAILED',\n    error_message = CONCAT(\n        'Record count mismatch. Rows read: ',\n        @rows_read,\n        ', Rows copied: ',\n        @rows_copied\n    )\nWHERE audit_id = @audit_id\n  AND status = 'STARTED';\n",
+                            "type": "Expression"
+                          },
+                          "type": "NonQuery"
+                        }
+                      ],
+                      "scriptBlockExecutionTimeout": "02:00:00"
+                    },
+                    "linkedService": {
+                      "name": "wh_healthcare",
+                      "properties": {
+                        "type": "DataWarehouse",
+                        "typeProperties": {
+                          "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                          "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                          "workspaceId": "00000000-0000-0000-0000-000000000000"
+                        },
+                        "annotations": []
+                      }
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "MismatchAudit",
+                    "dependsOn": []
+                  },
+                  {
+                    "type": "Fail",
+                    "typeProperties": {
+                      "message": {
+                        "value": "@concat(\n    'Record count mismatch for table: ',\n    item().source_table,\n    '.Rows Read: ',\n    activity('CopySQLToLanding').output.rowsRead,\n    '.Rows Copied: ',\n    activity('CopySQLToLanding').output.rowsCopied\n)",
+                        "type": "Expression"
+                      },
+                      "errorCode": "HC_ING_001"
+                    },
+                    "name": "FailCountMismatch",
+                    "dependsOn": [
+                      {
+                        "activity": "MismatchAudit",
+                        "dependencyConditions": [
+                          "Succeeded"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "name": "ValidateCopy",
+              "dependsOn": [
+                {
+                  "activity": "CopySQLToLanding",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "Script",
+              "typeProperties": {
+                "scripts": [
+                  {
+                    "text": {
+                      "value": "DECLARE @audit_id VARCHAR(100) =\n    '@{concat(pipeline().RunId,'-',string(item().config_id))}';\n\nUPDATE audit_schema.sql_ingestion_audit\nSET\n    status = 'FAILED',\n    end_time = SYSUTCDATETIME(),\n    error_message = LEFT(\n        '@{replace(\n            string(activity('CopySQLToLanding').error.message),\n            decodeUriComponent('%27'),\n            decodeUriComponent('%27%27')\n        )}',\n        4000\n    )\nWHERE audit_id = @audit_id\n  AND status = 'STARTED';\n",
+                      "type": "Expression"
+                    },
+                    "type": "NonQuery"
+                  }
+                ],
+                "scriptBlockExecutionTimeout": "02:00:00"
+              },
+              "linkedService": {
+                "name": "wh_healthcare",
+                "properties": {
+                  "type": "DataWarehouse",
+                  "typeProperties": {
+                    "artifactId": "61db8947-dac5-86ef-43c0-9984fda5f2a1",
+                    "endpoint": "s55b25f5sgbefa4edmjkr6wbk4-rfurlx5qhwwefmi3lwtnitdc2y.datawarehouse.fabric.microsoft.com",
+                    "workspaceId": "00000000-0000-0000-0000-000000000000"
+                  },
+                  "annotations": []
+                }
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "FailureAudit",
+              "dependsOn": [
+                {
+                  "activity": "CopySQLToLanding",
+                  "dependencyConditions": [
+                    "Failed"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "Fail",
+              "typeProperties": {
+                "message": {
+                  "value": "@concat(\n    'SQL ingestion failed for table: ',\n    item().source_table,\n    '. Refer to the ingestion audit table.'\n)",
+                  "type": "Expression"
+                },
+                "errorCode": "HC_ING_002"
+              },
+              "name": "FailCopyIngestion",
+              "dependsOn": [
+                {
+                  "activity": "FailureAudit",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "name": "LoadTables",
+        "dependsOn": [
+          {
+            "activity": "getConfig",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      }
+    ],
+    "parameters": {
+      "p_business_date": {
+        "type": "string",
+        "defaultValue": "2026-12-02"
+      },
+      "p_high_watermark": {
+        "type": "string",
+        "defaultValue": "2026-12-02T06:00:00Z"
+      },
+      "p_batch_id": {
+        "type": "string",
+        "defaultValue": "HC_20261202"
+      }
+    }
+  }
+}
