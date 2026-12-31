@@ -376,15 +376,15 @@
     "parameters": {
       "p_business_date": {
         "type": "string",
-        "defaultValue": "2026-12-02"
+        "defaultValue": "2026-12-01"
       },
       "p_high_watermark": {
         "type": "string",
-        "defaultValue": "2026-12-02T06:00:00Z"
+        "defaultValue": "2026-12-01T06:00:00Z"
       },
       "p_batch_id": {
         "type": "string",
-        "defaultValue": "HC_20261202"
+        "defaultValue": "HC_20261201"
       }
     }
   }
