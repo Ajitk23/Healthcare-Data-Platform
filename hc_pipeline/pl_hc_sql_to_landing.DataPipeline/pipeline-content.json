@@ -115,20 +115,20 @@
                   }
                 },
                 "sink": {
-                  "type": "DelimitedTextSink",
+                  "type": "ParquetSink",
                   "formatSettings": {
-                    "type": "DelimitedTextWriteSettings",
-                    "fileExtension": ".txt"
+                    "type": "ParquetWriteSettings",
+                    "enableVertiParquet": true
                   },
                   "storeSettings": {
                     "type": "AzureBlobStorageWriteSettings"
                   },
                   "datasetSettings": {
-                    "type": "DelimitedText",
+                    "type": "Parquet",
                     "typeProperties": {
                       "location": {
-                        "type": "LakehouseLocation",
-                        "folderPath": {
+                        "type": "AzureBlobStorageLocation",
+                        "container": {
                           "value": "@concat(\n    item().target_folder,\n    '/business_date=',\n    pipeline().parameters.p_business_date,\n    '/batch_id=',\n    pipeline().parameters.p_batch_id,\n    '/run_id=',\n    pipeline().RunId\n)",
                           "type": "Expression"
                         },
@@ -137,10 +137,7 @@
                           "type": "Expression"
                         }
                       },
-                      "columnDelimiter": ",",
-                      "quoteChar": "\"",
-                      "escapeChar": "\\",
-                      "firstRowAsHeader": true
+                      "compressionCodec": "snappy"
                     },
                     "schema": [],
                     "linkedService": {
