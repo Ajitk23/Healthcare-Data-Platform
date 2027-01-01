@@ -28,16 +28,16 @@
 
 # importing required packages
 from pyspark.sql.functions import *
+from pyspark.sql.window import Window
+from pyspark.sql.types import *
+from delta.tables import DeltaTable
+from datetime import datetime, timezone
+
 import com.microsoft.spark.fabric
 from com.microsoft.spark.fabric.Constants import Constants
-from pyspark.sql.window import Window
-from pyspark.sql.functions import (
-    col,
-    trim,
-    row_number,
-    lit,
-    current_timestamp
-)
+
+spark.conf.set("spark.sql.session.timeZone", "UTC")
+
 
 # METADATA ********************
 
@@ -392,7 +392,7 @@ def bronze_upsert(df, table_name, primary_keys):
                 lambda a, b: a | b,
                 [
                     ~col(f"s.{c}").eqNullSafe(
-                        F.col(f"t.{c}")
+                        col(f"t.{c}")
                     )
                     for c in business_columns
                 ]
@@ -511,6 +511,367 @@ def write_bronze_audit(
         f"{record['dataset_name']}: "
         f"Audit updated - {status}"
     )
+
+
+# METADATA ********************
+
+# META {
+# META   "language": "python",
+# META   "language_group": "synapse_pyspark"
+# META }
+
+# CELL ********************
+
+# Process Azure SQL Landing Files
+processed_df = (
+    spark.table("dbo.bronze_processing_audit")
+    .filter(col("processing_status") == "SUCCESS")
+    .select(
+        "source_system",
+        "ingestion_run_id",
+        "config_id"
+    )
+)
+
+pending_sql_df = (
+    sql_files_df
+    .join(
+        processed_df,
+        on=[
+            "source_system",
+            "ingestion_run_id",
+            "config_id"
+        ],
+        how="left_anti"
+    )
+    .orderBy(
+        "business_date",
+        "high_watermark",
+        "config_id"
+    )
+)
+
+pending_records = pending_sql_df.collect()
+
+print(f"Pending SQL extracts: {len(pending_records)}")
+
+
+# METADATA ********************
+
+# META {
+# META   "language": "python",
+# META   "language_group": "synapse_pyspark"
+# META }
+
+# CELL ********************
+
+# Process SQL landing files dynamically
+for record in pending_records:
+
+    table_name = record["dataset_name"]
+    source_path = record["source_file_path"]
+    expected_rows = int(record["expected_rows"])
+
+    actual_rows = None
+    df = None
+
+    print(f"Processing table: {table_name}")
+    print(f"Batch ID: {record['batch_id']}")
+
+    try:
+
+        # 1. Read Parquet file
+        df = spark.read.parquet(source_path)
+
+        # 2. Validate record count
+        actual_rows = df.count()
+
+        if actual_rows != expected_rows:
+
+            raise ValueError(
+                f"Record count mismatch for {table_name}. "
+                f"Expected: {expected_rows}, "
+                f"Actual: {actual_rows}"
+            )
+
+        # 3. Get primary key configuration
+        primary_keys = table_config[table_name]
+
+        # 4. Prepare Bronze data
+        df_bronze = prepare_bronze_data(
+            df=df,
+            primary_keys=primary_keys,
+            record=record
+        )
+
+        # 5. Create or update Bronze table
+        bronze_upsert(
+            df=df_bronze,
+            table_name=table_name,
+            primary_keys=primary_keys
+        )
+
+        # 6. Update successful audit
+        write_bronze_audit(
+            record=record,
+            expected_rows=expected_rows,
+            actual_rows=actual_rows,
+            status="SUCCESS"
+        )
+
+        print(f"{table_name}: Completed successfully")
+        print(f"Records read: {actual_rows}")
+
+    except Exception as e:
+
+        # 7. Record failure
+        write_bronze_audit(
+            record=record,
+            expected_rows=expected_rows,
+            actual_rows=actual_rows,
+            status="FAILED",
+            error_message=str(e)[:4000]
+        )
+
+        print(f"{table_name}: Processing failed")
+
+        raise
+
+    finally:
+
+        if df is not None:
+            df.unpersist()
+
+    print("-" * 60)
+
+# METADATA ********************
+
+# META {
+# META   "language": "python",
+# META   "language_group": "synapse_pyspark"
+# META }
+
+# MARKDOWN ********************
+
+# **<u>**********Processing ADLS CSV Landing Files**********</u>**
+
+# CELL ********************
+
+file_audit_df = spark.read.synapsesql(
+    "wh_healthcare.audit_schema.file_ingestion_audit"
+)
+
+display(file_audit_df)
+
+
+# METADATA ********************
+
+# META {
+# META   "language": "python",
+# META   "language_group": "synapse_pyspark"
+# META }
+
+# CELL ********************
+
+# Identify successful landing files
+successful_files_df = (
+    file_audit_df
+    .filter(
+        (col("status") == "SUCCESS") &
+        (col("target_file_size") > 0) &
+        (
+            col("source_file_size") ==
+            col("target_file_size")
+        )
+    )
+    .withColumnRenamed(
+        "pipeline_run_id",
+        "ingestion_run_id"
+    )
+    .withColumnRenamed(
+        "target_path",
+        "source_file_path"
+    )
+)
+
+display(successful_files_df)
+
+# Identify pending CSV files
+
+processed_df = (
+    spark.table("dbo.bronze_processing_audit")
+    .filter(col("processing_status") == "SUCCESS")
+    .select(
+        "source_system",
+        "ingestion_run_id",
+        "config_id"
+    )
+)
+
+pending_csv_df = (
+    successful_files_df
+    .join(
+        processed_df,
+        on=[
+            "source_system",
+            "ingestion_run_id",
+            "config_id"
+        ],
+        how="left_anti"
+    )
+    .orderBy(
+        "business_date",
+        "config_id"
+    )
+)
+
+display(pending_csv_df)
+
+
+# METADATA ********************
+
+# META {
+# META   "language": "python",
+# META   "language_group": "synapse_pyspark"
+# META }
+
+# CELL ********************
+
+# Define CSV schemas
+csv_columns = {
+
+    "insurance_plans": [
+        "plan_id",
+        "payer_name",
+        "plan_name",
+        "plan_type",
+        "updated_at",
+        "is_deleted"
+    ],
+
+    "claims": [
+        "claim_id",
+        "encounter_id",
+        "plan_id",
+        "submitted_at",
+        "adjudicated_at",
+        "status",
+        "billed_amount",
+        "allowed_amount",
+        "paid_amount",
+        "currency_code",
+        "denial_reason",
+        "updated_at",
+        "is_deleted"
+    ]
+
+}
+
+csv_schemas = {
+    table_name: StructType([
+        StructField(column, StringType(), True)
+        for column in columns
+    ])
+    for table_name, columns in csv_columns.items()
+}
+
+
+
+# METADATA ********************
+
+# META {
+# META   "language": "python",
+# META   "language_group": "synapse_pyspark"
+# META }
+
+# CELL ********************
+
+# Process CSV files dynamically
+pending_files = pending_csv_df.collect()
+
+print(f"Pending CSV files: {len(pending_files)}")
+
+for record in pending_files:
+
+    table_name = record["dataset_name"]
+    source_path = record["source_file_path"]
+
+    actual_rows = None
+    df = None
+
+    print(f"Processing: {table_name}")
+    print(f"Batch ID: {record['batch_id']}")
+
+    try:
+
+        # 1. Read CSV file
+        df = (
+            spark.read
+            .option("header", "true")
+            .option("enforceSchema", "false")
+            .option("mode", "FAILFAST")
+            .schema(csv_schemas[table_name])
+            .csv(source_path)
+            .cache()
+        )
+
+        # 2. Calculate record count
+        actual_rows = df.count()
+
+        if actual_rows == 0:
+            raise ValueError(
+                f"CSV file contains no data: {table_name}"
+            )
+
+        # 3. Get primary keys
+        primary_keys = table_config[table_name]
+
+        # 4. Prepare Bronze data
+        df_bronze = prepare_bronze_data(
+            df=df,
+            primary_keys=primary_keys,
+            record=record
+        )
+
+        # 5. Create or update Bronze table
+        bronze_upsert(
+            df=df_bronze,
+            table_name=table_name,
+            primary_keys=primary_keys
+        )
+
+        # 6. Update Bronze audit
+        write_bronze_audit(
+            record=record,
+            expected_rows=None,
+            actual_rows=actual_rows,
+            status="SUCCESS"
+        )
+
+        print(f"{table_name}: Completed successfully")
+        print(f"Records read: {actual_rows}")
+
+    except Exception as e:
+
+        write_bronze_audit(
+            record=record,
+            expected_rows=None,
+            actual_rows=actual_rows,
+            status="FAILED",
+            error_message=str(e)[:4000]
+        )
+
+        print(f"{table_name}: Processing failed")
+
+        raise
+
+    finally:
+
+        if df is not None:
+            df.unpersist()
+
+    print("-" * 60)
+
 
 
 # METADATA ********************
